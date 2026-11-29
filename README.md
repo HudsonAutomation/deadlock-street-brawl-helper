@@ -4,7 +4,7 @@
   <img alt="One real Street Brawl draft at normal speed: it shows the Reading sign, then score plates on the cards with the advised one marked in teal" src="docs/brawl-overlay.gif">
 </p>
 
-A draft advisor for [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/)'s Street Brawl mode. It reads the draft screen while you play, ranks the three cards you're offered, and says whether the set is worth a re-roll. The advice is drawn over the draft screen. Scores are built from Street Brawl matches since the 2026-10-30 patch from [deadlock-api.com](https://deadlock-api.com), for all 44 heroes.
+A draft advisor for [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/)'s Street Brawl mode. It reads the draft screen while you play, ranks the three cards you're offered, and says whether the set is worth a re-roll. The advice is drawn over the draft screen. Scores are built from Street Brawl matches since the 2026-11-26 patch from [deadlock-api.com](https://deadlock-api.com), for all 44 heroes.
 
 ## Quickstart 🚀
 
@@ -24,7 +24,7 @@ To work on it (needs [Node.js](https://nodejs.org) 20 or newer):
 npm install
 npm run dev                                # Browser version, for development only
 npm run brawl -- --hero 1 --round 2 --set "Improved Spirit,Enchanter's Emblem,Swift Striker"   # Advice without the screen reader
-npm run fetch-data -- --since 2026-10-30   # Refreshes the Street Brawl snapshot (~1400 requests, ~9 min)
+npm run fetch-data -- --since 2026-11-26   # Refreshes the Street Brawl snapshot (~1400 requests, ~9 min)
 npm run win:dev                            # From WSL: runs the Windows app from a synced copy
 npm run check                              # Lint, typecheck, formatting and tests
 ```
