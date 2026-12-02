@@ -22,11 +22,19 @@ import {
   grabScreenRegion,
   isGameForeground,
   isGameWindowTitle,
+  releaseCaptureResources,
   resizeWindowPhysical,
   sendWindowToBottom,
   type Rect,
 } from './gameWindow';
-import { probeIsBlack, probeLoadingName, probeRound, probeShopScreen, type GrabRegion } from './shopProbe';
+import {
+  probeIsBlack,
+  probeLoadingName,
+  probeRound,
+  probeShopScreen,
+  releaseProbeBuffers,
+  type GrabRegion,
+} from './shopProbe';
 import { initialBlack, stepBlack, BLACK_MS } from '../src/brawl/blackProbe';
 import { PROBLEM_TEXT, problemFor, type Env, type Problem } from '../src/brawl/problems';
 import { CHANNELS, DEV_CHANNELS } from './channels';
@@ -707,6 +715,9 @@ function startRectPolling() {
       captureWanted = false;
       captureHeld = false;
       probedRound = 0;
+      // The cached screen bitmaps are only useful while a game window is up. Drop them with the window.
+      releaseCaptureResources();
+      releaseProbeBuffers();
     } else if (!probeMode()) captureWanted = !captureHeld;
     else if (!captureWanted && isGameForeground()) {
       const hit = perf.time('probe', () => probeShopScreen(found, grabScreenRegion));
@@ -1539,4 +1550,6 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   nameReader?.stop();
   if (pollTimer) clearTimeout(pollTimer);
+  releaseCaptureResources();
+  releaseProbeBuffers();
 });

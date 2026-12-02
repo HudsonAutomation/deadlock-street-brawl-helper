@@ -3,6 +3,11 @@
 // app and warmed with one dummy crop before the first draft; restarted once if it exits; after a second exit (or a
 // failed start) it is down for good and every read fails at once. No Electron imports: Node tools reuse it to read
 // live from WSL (scripts/lib/textReader.ts).
+//
+// The helper reads one crop at a time. Each write waits until stdin drains before the next line is written, and only
+// a few reads are accepted ahead of an answer. A read that is still queued when it times out is dropped, so its
+// pixels are never turned into a base64 line. Past the cap, a new read fails at once (`reader-busy`) instead of
+// queueing another copy in memory.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { log } from '../src/log';
 
@@ -25,10 +30,20 @@ export interface NameReaderOpts {
   timeoutMs?: number;
   /** Start ms budget: a helper that is not ready by then counts as a failed start. */
   startTimeoutMs?: number;
+  /**
+   * Reads accepted but not yet answered. The app has at most a handful in flight (three card names, the re-roll
+   * caption, the loading-screen hero). Past this a new read fails with `reader-busy`.
+   */
+  maxPending?: number;
 }
 
 const WARM_W = 160,
   WARM_H = 48;
+/** More than this already buffered in stdin means the helper has not read the last line yet. Wait before another. */
+const STDIN_BYTE_CAP = 64 * 1024;
+/** An answer is a short JSON line. A helper that stops sending newlines must not grow this string forever. */
+const STDOUT_BYTE_CAP = 256 * 1024;
+
 /** A white line with a few dark strokes: enough for the engine to run its whole pass. */
 function warmCrop(): Uint8Array {
   const d = new Uint8Array(WARM_W * WARM_H * 4).fill(255);
@@ -41,34 +56,65 @@ function warmCrop(): Uint8Array {
   return d;
 }
 
+interface Job {
+  id: number;
+  width: number;
+  height: number;
+  /** Held until the line is written or the read is cancelled. Not copied: the caller keeps it alive that long. */
+  rgba: Uint8Array | null;
+  settled: boolean;
+  resolve: (v: { text: string; ms: number }) => void;
+  reject: (e: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function encodeLine(id: number, width: number, height: number, rgba: Uint8Array): string {
+  const b64 = Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength).toString('base64');
+  return `${id} ${width} ${height} ${b64}\n`;
+}
+
 export function startNameReader(opts: NameReaderOpts): NameReader {
   const timeoutMs = opts.timeoutMs ?? 3000;
   const startTimeoutMs = opts.startTimeoutMs ?? 15000;
+  const maxPending = Math.max(1, opts.maxPending ?? 8);
   let child: ChildProcessWithoutNullStreams | null = null;
   let st: ReaderState = 'starting';
   let exits = 0;
   let stopped = false;
   let nextId = 1;
-  const pending = new Map<
-    number,
-    {
-      resolve: (v: { text: string; ms: number }) => void;
-      reject: (e: Error) => void;
-      timer: ReturnType<typeof setTimeout>;
-    }
-  >();
+  let pumping = false;
+  const pending = new Map<number, Job>();
+  /** Jobs accepted but not yet written, in order. A timeout pulls a job out of here so it is never written. */
+  const queue: Job[] = [];
   const listeners: ((s: ReaderState) => void)[] = [];
   const setState = (s: ReaderState) => {
     if (s === st) return;
     st = s;
     for (const l of listeners) l(s);
   };
+  const settleReject = (job: Job, why: string) => {
+    if (job.settled) return;
+    job.settled = true;
+    job.rgba = null;
+    if (job.timer) clearTimeout(job.timer);
+    job.timer = null;
+    pending.delete(job.id);
+    const i = queue.indexOf(job);
+    if (i >= 0) queue.splice(i, 1);
+    job.reject(new Error(why));
+  };
+  const settleResolve = (job: Job, value: { text: string; ms: number }) => {
+    if (job.settled) return;
+    job.settled = true;
+    job.rgba = null;
+    if (job.timer) clearTimeout(job.timer);
+    job.timer = null;
+    pending.delete(job.id);
+    job.resolve(value);
+  };
   const failAll = (why: string) => {
-    for (const [id, p] of pending) {
-      clearTimeout(p.timer);
-      p.reject(new Error(why));
-      pending.delete(id);
-    }
+    queue.length = 0;
+    for (const job of [...pending.values()]) settleReject(job, why);
   };
   const fail = (why: string) => {
     if (st === 'failed') return;
@@ -79,19 +125,125 @@ export function startNameReader(opts: NameReaderOpts): NameReader {
     child = null;
   };
 
+  /** Resolves when stdin can take another line. A destroyed stream or a child that has exited resolves too. */
+  const untilWritable = (c: ChildProcessWithoutNullStreams) => {
+    const stdin = c.stdin;
+    if (stdin.destroyed || !stdin.writableNeedDrain) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        stdin.off('drain', finish);
+        stdin.off('close', finish);
+        stdin.off('error', finish);
+        c.off('exit', finish);
+        resolve();
+      };
+      stdin.on('drain', finish);
+      stdin.on('close', finish);
+      stdin.on('error', finish);
+      c.on('exit', finish);
+    });
+  };
+
+  /**
+   * Writes one line and resolves once the stream has accepted it (write returned true, or 'drain' fired).
+   * The listener is attached before write(), so a drain that happens inside the write is not missed.
+   */
+  const writeLine = (c: ChildProcessWithoutNullStreams, line: string) => {
+    const stdin = c.stdin;
+    if (stdin.destroyed || !stdin.writable) return Promise.reject(new Error('reader-down'));
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        stdin.off('drain', onDrain);
+        stdin.off('error', onFail);
+        stdin.off('close', onFail);
+        c.off('exit', onFail);
+      };
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
+      const onDrain = () => finish();
+      const onFail = () => finish(new Error('reader-down'));
+      stdin.on('drain', onDrain);
+      stdin.on('error', onFail);
+      stdin.on('close', onFail);
+      c.on('exit', onFail);
+      let accepted = false;
+      try {
+        accepted = stdin.write(line);
+      } catch (e) {
+        finish(e instanceof Error ? e : new Error('reader-down'));
+        return;
+      }
+      // false means the line sits past writableHighWaterMark. writableLength is that backlog; wait for it to drain
+      // before any further write, or a slow helper keeps every crop in this process.
+      if (accepted && stdin.writableLength <= STDIN_BYTE_CAP) finish();
+    });
+  };
+
+  const pump = async () => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (queue.length && child && !stopped) {
+        const c = child;
+        const job = queue[0];
+        if (!job || job.settled || !job.rgba) {
+          if (queue[0] === job) queue.shift();
+          continue;
+        }
+        if (c.stdin.destroyed || !c.stdin.writable) break;
+        if (c.stdin.writableNeedDrain || c.stdin.writableLength > STDIN_BYTE_CAP) {
+          await untilWritable(c);
+          continue;
+        }
+        const rgba = job.rgba;
+        job.rgba = null;
+        if (queue[0] === job) queue.shift();
+        try {
+          await writeLine(c, encodeLine(job.id, job.width, job.height, rgba));
+        } catch {
+          if (!job.settled) settleReject(job, 'reader-down');
+          break;
+        }
+      }
+    } finally {
+      pumping = false;
+      if (queue.length && child && !stopped) void pump();
+    }
+  };
+
   const send = (width: number, height: number, rgba: Uint8Array) =>
     new Promise<{ text: string; ms: number }>((resolve, reject) => {
-      const c = child;
-      if (!c || st === 'failed') return reject(new Error('reader-down'));
-      const id = nextId++;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error('reader-timeout'));
-      }, timeoutMs);
-      pending.set(id, { resolve, reject, timer });
-      c.stdin.write(
-        `${id} ${width} ${height} ${Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength).toString('base64')}\n`,
-      );
+      if (!child || st === 'failed' || stopped) {
+        reject(new Error('reader-down'));
+        return;
+      }
+      if (pending.size >= maxPending) {
+        reject(new Error('reader-busy'));
+        return;
+      }
+      const job: Job = {
+        id: nextId++,
+        width,
+        height,
+        rgba,
+        settled: false,
+        resolve,
+        reject,
+        timer: null,
+      };
+      job.timer = setTimeout(() => settleReject(job, 'reader-timeout'), timeoutMs);
+      pending.set(job.id, job);
+      queue.push(job);
+      void pump();
     });
 
   const launch = () => {
@@ -117,6 +269,11 @@ export function startNameReader(opts: NameReaderOpts): NameReader {
     c.stdout.setEncoding('utf8');
     c.stdout.on('data', (chunk: string) => {
       buf += chunk;
+      if (buf.length > STDOUT_BYTE_CAP && !buf.includes('\n')) {
+        log('name-reader', 'warn', 'reader.noise', { line: 'stdout buffer dropped' });
+        buf = '';
+        return;
+      }
       let nl: number;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).replace(/^﻿/, '').trim();
@@ -156,18 +313,22 @@ export function startNameReader(opts: NameReaderOpts): NameReader {
               });
               if (child === c) setState('ready');
             },
-            (e: Error) => fail(`warm: ${e.message}`),
+            (e: Error) => {
+              if (!stopped) fail(`warm: ${e.message}`);
+            },
           );
           continue;
         }
         if (typeof m.id === 'number') {
           const p = pending.get(m.id);
           if (!p) continue;
-          pending.delete(m.id);
-          clearTimeout(p.timer);
           if (m.error) log('name-reader', 'warn', 'reader.error', { error: m.error });
-          p.resolve({ text: m.text ?? '', ms: m.ms ?? 0 });
+          settleResolve(p, { text: m.text ?? '', ms: m.ms ?? 0 });
         }
+      }
+      if (buf.length > STDOUT_BYTE_CAP) {
+        log('name-reader', 'warn', 'reader.noise', { line: 'stdout buffer dropped' });
+        buf = '';
       }
     });
     c.stderr.setEncoding('utf8');
@@ -205,11 +366,20 @@ export function startNameReader(opts: NameReaderOpts): NameReader {
     stop: () => {
       stopped = true;
       failAll('reader-stopped');
-      if (child && child.exitCode === null) {
-        child.stdin.end();
-        child.kill();
-      }
+      const c = child;
       child = null;
+      if (c && c.exitCode === null) {
+        try {
+          c.stdin.end();
+        } catch {
+          /* already closed */
+        }
+        try {
+          c.kill();
+        } catch {
+          /* already gone */
+        }
+      }
     },
   };
 }
