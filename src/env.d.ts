@@ -44,6 +44,14 @@ interface BrawlApi {
   readerPid(): Promise<number | null>
   detectNowHook(): void
   forceCaptureOff(): void
+  startCapture(): void
+  stopCapture(): void
+  setHero(id: number, pinned: boolean): void
+  setRound(round: number): void
+  setOrder(rounds: number[] | null): void
+  setPanels(ability: boolean, dot: boolean): void
+  onLive(cb: (state: unknown) => void): () => void
+  onCursor(cb: (point: { x: number; y: number }) => void): () => void
   getF8(): Promise<{ registered: boolean; taken: boolean }>
 }
 

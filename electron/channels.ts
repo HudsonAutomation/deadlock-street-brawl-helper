@@ -25,8 +25,14 @@ export const CHANNELS = {
   dotGet: 'dot-get',
   roundStart: 'round-start',
   captureOff: 'capture-off',
+  captureOn: 'capture-on',
   f8State: 'f8-state',
   cursor: 'overlay-cursor',
+  live: 'live-status',
+  hero: 'hero-select',
+  round: 'round-select',
+  order: 'ability-order',
+  panels: 'panel-flags',
 } as const
 
 /** Names that exist only in a development or release-candidate build. */

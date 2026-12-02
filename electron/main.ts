@@ -1,9 +1,12 @@
-import { app, BrowserWindow, Tray, Menu, globalShortcut, screen, desktopCapturer, session, ipcMain, nativeImage } from 'electron'
-import { spawn, execFileSync } from 'node:child_process'
+import { app, BrowserWindow, Tray, Menu, globalShortcut, screen, session, ipcMain, nativeImage } from 'electron'
+import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { CHANNELS, devChannels } from './channels'
 import { startReader, type ReaderHandle } from './reader'
+import { startSession, type LiveSession } from './session'
+import type { OverlayScene } from '../src/core/overlayScene'
+import type { TestTarget } from './capture/win32'
 import { log } from '../src/core/log'
 import { SETTINGS_DIR_NAME } from '../src/core/storage'
 import { restoreBounds, type Rect } from '../src/core/bounds'
@@ -32,8 +35,9 @@ let gameBounds: Rect | null = null
 let gameForeground = false
 let testMode = false
 let reader: ReaderHandle
+let sessionHandle: LiveSession | null = null
+let cursorTimer: NodeJS.Timeout | null = null
 let writeLockHeld = false
-let lastOverlay: unknown = null
 
 function windowStatePath(): string {
   return join(app.getPath('userData'), 'window-state.json')
@@ -187,7 +191,10 @@ function registerF8(hasGame: boolean): void {
     return
   }
   if (f8Registered) return
-  f8Registered = globalShortcut.register('F8', () => send(CHANNELS.detectNow, { from: 'hotkey' }))
+  f8Registered = globalShortcut.register('F8', () => {
+    sessionHandle?.detect()
+    send(CHANNELS.detectNow, { from: 'hotkey' })
+  })
   f8Taken = !f8Registered
   if (f8Taken) log('hotkey.f8', { taken: true })
 }
@@ -200,7 +207,7 @@ function buildTray(): Tray {
   const refresh = () => {
     const items: Electron.MenuItemConstructorOptions[] = [
       { label: 'Toggle overlay', click: () => send(CHANNELS.overlayToggle, {}) },
-      { label: 'Detect now (F8)', click: () => send(CHANNELS.detectNow, { from: 'tray' }) },
+      { label: 'Detect now (F8)', click: () => sessionHandle?.detect() },
     ]
     const dev = devChannels()
     if (dev) items.push({ label: 'Debug panel', click: () => send(dev.debugToggle, {}) })
@@ -216,55 +223,73 @@ function buildTray(): Tray {
   return icon
 }
 
-function findGame(): { hwnd: number; bounds: Rect; title: string; caption: boolean } | null {
-  if (testMode && dummy && !dummy.isDestroyed()) {
-    return { hwnd: -1, bounds: dummy.getBounds(), title: 'Deadlock', caption: false }
-  }
-  if (process.platform !== 'win32') return null
-  const packaged = join(process.resourcesPath ?? '', 'find-window.ps1')
-  const script = existsSync(packaged) ? packaged : join(app.getAppPath(), 'electron', 'find-window.ps1')
-  try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 2500,
-    })
-    const row = JSON.parse(out) as { hwnd?: number; x?: number; y?: number; width?: number; height?: number; caption?: boolean }
-    if (!row.hwnd || row.width == null || row.height == null || row.x == null || row.y == null) return null
-    return {
-      hwnd: row.hwnd,
-      bounds: { x: row.x, y: row.y, width: row.width, height: row.height },
-      title: 'Deadlock',
-      caption: Boolean(row.caption),
-    }
-  } catch {
-    return null
+function toDip(bounds: Rect): Rect {
+  const origin = screen.screenToDipPoint({ x: bounds.x, y: bounds.y })
+  const far = screen.screenToDipPoint({ x: bounds.x + bounds.width, y: bounds.y + bounds.height })
+  return {
+    x: Math.round(origin.x),
+    y: Math.round(origin.y),
+    width: Math.max(1, Math.round(far.x - origin.x)),
+    height: Math.max(1, Math.round(far.y - origin.y)),
   }
 }
 
-function installDisplayHandler(): void {
-  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-    const target = testMode ? dummy : control
-    void request
-    if (testMode && dummy && !dummy.isDestroyed()) {
-      callback({ video: { id: dummy.getMediaSourceId(), name: 'Deadlock' } as Electron.DesktopCapturerSource })
-      return
-    }
-    desktopCapturer.getSources({ types: ['window'] }).then((sources) => {
-      const game = sources.find((source) => source.name === 'Deadlock')
-      if (!game || (testMode && target)) {
-        captureDenied = !game
-        publishCapture()
-        send(CHANNELS.game, { kind: 'found', title: game ? 'Deadlock' : undefined })
-        callback({})
-        return
-      }
-      callback({ video: game })
-    }).catch(() => {
-      captureDenied = true
-      publishCapture()
-      callback({})
+function armCursor(scene: OverlayScene): void {
+  if (cursorTimer) clearInterval(cursorTimer)
+  cursorTimer = null
+  const ms = scene.plates.length > 0 || scene.reading ? 50 : scene.dot?.show ? 400 : 0
+  if (!ms) return
+  cursorTimer = setInterval(() => {
+    if (!overlay || overlay.isDestroyed() || !overlay.isVisible()) return
+    const point = screen.getCursorScreenPoint()
+    const bounds = overlay.getBounds()
+    if (bounds.width < 2 || bounds.height < 2) return
+    overlay.webContents.send(CHANNELS.cursor, {
+      x: (point.x - bounds.x) / bounds.width,
+      y: (point.y - bounds.y) / bounds.height,
     })
+  }, ms)
+}
+
+function hwndOf(win: BrowserWindow | null): bigint | null {
+  if (!win || win.isDestroyed()) return null
+  try {
+    const handle = win.getNativeWindowHandle()
+    if (handle.length >= 8) return handle.readBigUInt64LE(0)
+    if (handle.length >= 4) return BigInt(handle.readUInt32LE(0))
+  } catch {
+    return null
+  }
+  return null
+}
+
+function publishDummy(): void {
+  if (!dummy || dummy.isDestroyed()) {
+    sessionHandle?.setTestTarget(null)
+    return
+  }
+  const dip = dummy.getBounds()
+  const scale = screen.getDisplayMatching(dip).scaleFactor || 1
+  const hwnd = hwndOf(dummy)
+  if (hwnd == null) return
+  const target: TestTarget = {
+    hwnd,
+    id: `test:${hwnd}`,
+    x: Math.round(dip.x * scale),
+    y: Math.round(dip.y * scale),
+    width: Math.round(dip.width * scale),
+    height: Math.round(dip.height * scale),
+    foreground: true,
+    borderless: true,
+    test: true,
+  }
+  sessionHandle?.setTestTarget(target)
+}
+
+function installDisplayHandler(): void {
+  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+    log('capture.denied', { reason: 'display-media' })
+    callback({})
   })
 }
 
@@ -277,6 +302,7 @@ app.whenReady().then(() => {
   installDisplayHandler()
   const overlayKey = globalShortcut.register('CommandOrControl+Shift+O', () => {
     overlaySuppressed = !overlaySuppressed
+    if (sessionHandle) sessionHandle.suppressed = overlaySuppressed
     if (overlaySuppressed) overlay?.hide()
     else showOverlay(true)
     send(CHANNELS.overlayToggle, { suppressed: overlaySuppressed })
@@ -303,6 +329,7 @@ app.whenReady().then(() => {
   ipcMain.on(CHANNELS.quit, () => app.quit())
   ipcMain.on(CHANNELS.overlayToggle, () => {
     overlaySuppressed = !overlaySuppressed
+    if (sessionHandle) sessionHandle.suppressed = overlaySuppressed
     if (overlaySuppressed) overlay?.hide()
     else showOverlay(true)
   })
@@ -310,6 +337,26 @@ app.whenReady().then(() => {
     captureWanted = true
     captureDenied = false
     publishCapture()
+    sessionHandle?.detect()
+  })
+  ipcMain.on(CHANNELS.captureOn, () => {
+    captureWanted = true
+    captureDenied = false
+    publishCapture()
+    sessionHandle?.setWanted(true)
+  })
+  ipcMain.on(CHANNELS.captureOff, () => {
+    captureWanted = false
+    publishCapture()
+    sessionHandle?.setWanted(false)
+  })
+  ipcMain.on(CHANNELS.hero, (_event, body: { id?: number; pinned?: boolean }) => {
+    sessionHandle?.setHero(Number(body?.id), Boolean(body?.pinned))
+  })
+  ipcMain.on(CHANNELS.round, (_event, round: number) => sessionHandle?.setRound(Number(round)))
+  ipcMain.on(CHANNELS.order, (_event, rounds: number[] | null) => sessionHandle?.setOrder(Array.isArray(rounds) ? rounds : null))
+  ipcMain.on(CHANNELS.panels, (_event, body: { ability?: boolean; dot?: boolean }) => {
+    sessionHandle?.setPanels(body?.ability !== false, body?.dot !== false)
   })
   ipcMain.on(CHANNELS.firstRun, () => send(CHANNELS.firstRun, {}))
   ipcMain.on(CHANNELS.testMode, () => toggleTestMode())
@@ -333,7 +380,6 @@ app.whenReady().then(() => {
   ipcMain.handle(CHANNELS.settingsGet, () => ({ userData: app.getPath('userData'), window: readWindowState() }))
   ipcMain.on(CHANNELS.windowState, (_event, bounds: Rect) => saveWindowState(bounds))
   ipcMain.on(CHANNELS.overlay, (_event, state: unknown) => {
-    lastOverlay = state
     const row = state as { visible?: boolean }
     showOverlay(Boolean(row?.visible))
     if (overlay && !overlay.isDestroyed()) overlay.webContents.send(CHANNELS.overlay, state)
@@ -363,28 +409,45 @@ app.whenReady().then(() => {
       return file
     })
   }
-  let sawGame = false
-  setInterval(() => {
-    if (overlay && overlay.isVisible()) overlay.setAlwaysOnTop(true, 'screen-saver')
-    const found = findGame()
-    registerF8(Boolean(found))
-    if (found) {
-      gameBounds = found.bounds
+  sessionHandle = startSession(reader, {
+    send,
+    place(bounds) {
+      if (!overlay || overlay.isDestroyed()) return
+      if (!bounds) {
+        gameBounds = null
+        gameForeground = false
+        return
+      }
+      const dip = toDip(bounds)
+      const current = overlay.getBounds()
+      const drift =
+        Math.abs(current.x - dip.x) + Math.abs(current.y - dip.y) + Math.abs(current.width - dip.width) + Math.abs(current.height - dip.height)
+      if (drift > 2) overlay.setBounds(dip)
+      gameBounds = dip
       gameForeground = true
-      if (!sawGame) send(CHANNELS.game, { kind: 'found', title: 'Deadlock', bounds: found.bounds, borderless: !found.caption, tooSmall: found.bounds.width < 1280 || found.bounds.height < 720 })
-      sawGame = true
-    } else if (sawGame) {
-      sawGame = false
-      gameBounds = null
-      gameForeground = false
-      send(CHANNELS.game, { kind: 'lost' })
-    }
-  }, 2000)
+    },
+    overlay(scene, bounds) {
+      if (bounds) this.place(bounds)
+      showOverlay(scene.visible)
+      if (overlay && !overlay.isDestroyed()) overlay.webContents.send(CHANNELS.overlay, scene)
+      armCursor(scene)
+    },
+    keepTop() {
+      if (overlay && !overlay.isDestroyed() && overlay.isVisible()) overlay.setAlwaysOnTop(true, 'screen-saver')
+    },
+    game(present) {
+      registerF8(present || testMode)
+      send(CHANNELS.game, present ? { kind: 'found', title: 'Deadlock' } : { kind: 'lost' })
+    },
+  }, !e2e)
+  sessionHandle.start()
   log('app.ready', { version: __APP_VERSION__, devTools, userData: app.getPath('userData') })
 })
 
 function toggleTestMode(): void {
   if (testMode) {
+    sessionHandle?.setTestTarget(null)
+    sessionHandle?.setWanted(false)
     dummy?.close()
     dummy = null
     testMode = false
@@ -402,11 +465,18 @@ function toggleTestMode(): void {
   dummy.setTitle('Deadlock')
   testMode = true
   if (e2e) dummy.setAlwaysOnTop(false)
+  dummy.on('show', publishDummy)
+  dummy.on('resize', publishDummy)
+  dummy.on('move', publishDummy)
   void dummy.loadURL(`${pageUrl('frame.html')}?name=choice1`)
+  publishDummy()
   send(CHANNELS.testMode, { on: true })
 }
 
 app.on('will-quit', () => {
+  if (cursorTimer) clearInterval(cursorTimer)
+  cursorTimer = null
+  sessionHandle?.stop()
   globalShortcut.unregisterAll()
   reader?.stop()
   if (writeLockHeld) {
@@ -422,5 +492,3 @@ app.on('will-quit', () => {
 app.on('window-all-closed', () => {
   app.quit()
 })
-
-void lastOverlay

@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => ({
     emptyOutDir: false,
     rollupOptions: {
       input: 'electron/main.ts',
-      external: ['electron'],
+      external: ['electron', 'koffi'],
       output: { format: 'es', entryFileNames: 'main.js' },
     },
   },
