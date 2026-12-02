@@ -62,6 +62,27 @@ export function App() {
   }, [saved, store])
 
   useEffect(() => {
+    const api = window.brawlAPI
+    if (!api?.onLive) return
+    return api.onLive((payload) => {
+      const row = payload as Partial<StatusInput> & { heroId?: number; heroSource?: StatusInput['heroSource'] }
+      setStatus((current) => ({ ...current, ...row }))
+      if (row.heroSource === 'loading' && row.heroId) {
+        setSaved((current) => (current.heroId === row.heroId ? current : { ...current, heroId: row.heroId as number }))
+      }
+    })
+  }, [])
+
+  useEffect(() => {
+    window.brawlAPI?.setHero(saved.heroId, status.heroSource === 'pinned')
+  }, [saved.heroId, status.heroSource])
+
+  useEffect(() => {
+    window.brawlAPI?.setOrder(saved.customOrders[String(saved.heroId)] ?? null)
+    window.brawlAPI?.setPanels(saved.abilityPicture, saved.lobbyDot)
+  }, [saved.heroId, saved.customOrders, saved.abilityPicture, saved.lobbyDot])
+
+  useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
@@ -153,7 +174,11 @@ export function App() {
               <select
                 aria-label="Hero"
                 value={saved.heroId}
-                onChange={(event) => setSaved((current) => ({ ...current, heroId: Number(event.target.value) }))}
+                onChange={(event) => {
+                  const heroId = Number(event.target.value)
+                  setStatus((current) => ({ ...current, heroSource: 'pinned' }))
+                  setSaved((current) => ({ ...current, heroId }))
+                }}
               >
                 {(heroes.length ? [...heroes].sort((a, b) => a.name.localeCompare(b.name)) : [{ id: 1, name: 'Infernus' } as HeroDef]).map((row) => (
                   <option key={row.id} value={row.id}>
@@ -162,7 +187,13 @@ export function App() {
                 ))}
               </select>
             </label>
-            <button type="button" onClick={() => setStatus((current) => ({ ...current, heroSource: 'window' }))}>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus((current) => ({ ...current, heroSource: 'window' }))
+                window.brawlAPI?.setHero(saved.heroId, false)
+              }}
+            >
               auto-detect
             </button>
           </div>
@@ -259,17 +290,31 @@ function DebugTools(props: {
 }) {
   return (
     <section className="group" aria-label="Debug panel">
-      <button type="button">Start capture</button>
-      <button type="button">Stop capture</button>
-      <button type="button" disabled={!props.status.gameFound || props.status.detecting}>
+      <button type="button" onClick={() => window.brawlAPI?.startCapture()}>
+        Start capture
+      </button>
+      <button type="button" onClick={() => window.brawlAPI?.stopCapture()}>
+        Stop capture
+      </button>
+      <button
+        type="button"
+        disabled={!props.status.gameFound || props.status.detecting}
+        onClick={() => window.brawlAPI?.detectNow()}
+      >
         Detect now (F8)
       </button>
-      <button type="button" onClick={() => props.setStatus((current) => ({ ...current, testMode: !current.testMode, gameFound: true }))}>
+      <button
+        type="button"
+        onClick={() => {
+          props.setStatus((current) => ({ ...current, testMode: !current.testMode, gameFound: true }))
+          window.brawlAPI?.toggleTestMode()
+        }}
+      >
         {props.status.testMode ? 'Turn test mode off' : 'Test mode (dummy Deadlock window)'}
       </button>
       <label>
         Screenshot
-        <select aria-label="Screenshot" defaultValue="choice1">
+        <select aria-label="Screenshot" defaultValue="choice1" onChange={(event) => window.brawlAPI?.setFrame(event.target.value)}>
           <option value="choice1">choice1</option>
           <option value="choice2">choice2</option>
           <option value="draft-r2c3-reroll">draft-r2c3-reroll</option>
@@ -280,7 +325,11 @@ function DebugTools(props: {
         <select
           aria-label="Round"
           value={props.saved.round}
-          onChange={(event) => props.setSaved((current) => ({ ...current, round: Number(event.target.value) }))}
+          onChange={(event) => {
+            const round = Number(event.target.value)
+            props.setSaved((current) => ({ ...current, round }))
+            window.brawlAPI?.setRound(round)
+          }}
         >
           <option value={1}>1 (5600 souls)</option>
           <option value={2}>2 (7400 souls)</option>

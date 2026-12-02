@@ -8,8 +8,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 export function snapshotDir(): string {
   const candidates = [
     join(process.cwd(), 'data', 'snapshot'),
+    join(process.cwd(), 'dist', 'renderer', 'snapshot'),
     join(here, '../../data/snapshot'),
     join(here, '../../../data/snapshot'),
+    join((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? '', 'app.asar', 'dist', 'renderer', 'snapshot'),
   ]
   return candidates.find((dir) => existsSync(join(dir, 'manifest.json'))) ?? candidates[0]
 }

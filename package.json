@@ -15,9 +15,11 @@
     "test": "vitest run",
     "brawl": "tsx src/cli/advise.ts",
     "fetch-data": "python3 tools/fetch-snapshot.py",
-    "pack:win": "npm run build && electron-builder --win nsis portable --x64"
+    "pack:win": "npm run build && electron-builder --win nsis portable --x64",
+    "soak:capture": "tsx scripts/soak-capture.ts"
   },
   "dependencies": {
+    "koffi": "^2.16.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -37,17 +39,41 @@
   "build": {
     "appId": "com.deadlockstreetbrawl.helper",
     "productName": "Deadlock Street Brawl Helper",
-    "directories": { "output": "release", "buildResources": "build" },
-    "files": ["dist/**/*", "package.json", "build/icon.png"],
-    "extraResources": [
-      { "from": "electron/ocr-helper.ps1", "to": "ocr-helper.ps1" },
-      { "from": "electron/find-window.ps1", "to": "find-window.ps1" }
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json",
+      "build/icon.png"
     ],
+    "extraResources": [
+      {
+        "from": "electron/ocr-helper.ps1",
+        "to": "ocr-helper.ps1"
+      },
+      {
+        "from": "electron/find-window.ps1",
+        "to": "find-window.ps1"
+      }
+    ],
+    "asarUnpack": ["node_modules/koffi/**"],
     "win": {
       "signAndEditExecutable": false,
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "build/icon.ico"
     },

@@ -38,6 +38,14 @@ const api = {
   getDot: () => ipcRenderer.invoke(CHANNELS.dotGet),
   roundStart: (round: number) => ipcRenderer.send(CHANNELS.roundStart, round),
   forceCaptureOff: () => ipcRenderer.send(CHANNELS.captureOff),
+  startCapture: () => ipcRenderer.send(CHANNELS.captureOn),
+  stopCapture: () => ipcRenderer.send(CHANNELS.captureOff),
+  setHero: (id: number, pinned: boolean) => ipcRenderer.send(CHANNELS.hero, { id, pinned }),
+  setRound: (round: number) => ipcRenderer.send(CHANNELS.round, round),
+  setOrder: (rounds: number[] | null) => ipcRenderer.send(CHANNELS.order, rounds),
+  setPanels: (ability: boolean, dot: boolean) => ipcRenderer.send(CHANNELS.panels, { ability, dot }),
+  onLive: (cb: (payload: unknown) => void) => listen(CHANNELS.live, cb),
+  onCursor: (cb: (payload: unknown) => void) => listen(CHANNELS.cursor, cb),
   getF8: () => ipcRenderer.invoke(CHANNELS.f8State),
   ...(devChannels()
     ? {
