@@ -10,22 +10,52 @@ import {
   shopProbeRect,
 } from '../src/brawl/recognise';
 import type { Rect } from './gameWindow';
+import { reusePool } from './reusePool';
 
 /** Reads a screen rectangle (physical px) as BGRA bytes, or null if it cannot. */
 export type GrabRegion = (x: number, y: number, width: number, height: number) => Uint8Array | null;
+
+// One RGBA scratch per crop size. The probes run every tick and finish with the pixels before the next grab, so the
+// same array is painted again instead of allocating a fresh one each time. The loading-name hit is the exception: that
+// buffer is handed to another process, so it gets its own copy.
+const rgbaScratch = reusePool<number, Uint8ClampedArray>(4);
+
+function scratchRgba(byteLength: number): Uint8ClampedArray {
+  const hit = rgbaScratch.get(byteLength);
+  if (hit) return hit;
+  const data = new Uint8ClampedArray(byteLength);
+  rgbaScratch.put(byteLength, data, byteLength);
+  return data;
+}
+
+/** BGRA (GDI) to RGBA in `into`, which must be at least `n` bytes. */
+function paintRgba(bgra: Uint8Array, into: Uint8ClampedArray, n: number) {
+  for (let i = 0; i < n; i += 4) {
+    into[i] = bgra[i + 2]!;
+    into[i + 1] = bgra[i + 1]!;
+    into[i + 2] = bgra[i]!;
+    into[i + 3] = 255;
+  }
+}
+
+/** How many RGBA scratch buffers the probes are holding. Stays flat while the game window keeps its size. */
+export function probeBufferStats(): { slots: number; bytes: number } {
+  return rgbaScratch.stats();
+}
+
+/** Drops the scratch buffers. The next probe allocates them again. */
+export function releaseProbeBuffers(): void {
+  rgbaScratch.clear();
+}
 
 export function probeShopScreen(game: Rect, grab: GrabRegion): boolean {
   const r = shopProbeRect(game.width, game.height);
   if (r.width <= 0 || r.height <= 0) return false;
   const bgra = grab(game.x + r.x, game.y + r.y, r.width, r.height);
-  if (!bgra || bgra.length < r.width * r.height * 4) return false;
-  const data = new Uint8ClampedArray(r.width * r.height * 4);
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = bgra[i + 2]!;
-    data[i + 1] = bgra[i + 1]!;
-    data[i + 2] = bgra[i]!;
-    data[i + 3] = 255;
-  }
+  const n = r.width * r.height * 4;
+  if (!bgra || bgra.length < n) return false;
+  const data = scratchRgba(n);
+  paintRgba(bgra, data, n);
   return isShopScreen({
     width: r.width,
     height: r.height,
@@ -55,15 +85,13 @@ export function probeLoadingName(
   const r = loadingNameRect(game.width, game.height);
   if (r.width <= 0 || r.height <= 0) return null;
   const bgra = grab(game.x + r.x, game.y + r.y, r.width, r.height);
-  if (!bgra || bgra.length < r.width * r.height * 4) return null;
-  const data = new Uint8ClampedArray(r.width * r.height * 4);
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = bgra[i + 2]!;
-    data[i + 1] = bgra[i + 1]!;
-    data[i + 2] = bgra[i]!;
-    data[i + 3] = 255;
-  }
-  if (!looksLikeLoadingName({ width: r.width, height: r.height, data, channels: 4 })) return null;
+  const n = r.width * r.height * 4;
+  if (!bgra || bgra.length < n) return null;
+  const scratch = scratchRgba(n);
+  paintRgba(bgra, scratch, n);
+  if (!looksLikeLoadingName({ width: r.width, height: r.height, data: scratch, channels: 4 })) return null;
+  // The page keeps this buffer (it goes out over IPC). Copy it off the scratch, which the next tick overwrites.
+  const data = new Uint8ClampedArray(scratch);
   return { width: r.width, height: r.height, buffer: data.buffer };
 }
 
@@ -73,14 +101,10 @@ export function probeRound(game: Rect, grab: GrabRegion): number {
   const r = roundProbeRect(game.width, game.height);
   if (r.width <= 0 || r.height <= 0) return 0;
   const bgra = grab(game.x + r.x, game.y + r.y, r.width, r.height);
-  if (!bgra || bgra.length < r.width * r.height * 4) return 0;
-  const data = new Uint8ClampedArray(r.width * r.height * 4);
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = bgra[i + 2]!;
-    data[i + 1] = bgra[i + 1]!;
-    data[i + 2] = bgra[i]!;
-    data[i + 3] = 255;
-  }
+  const n = r.width * r.height * 4;
+  if (!bgra || bgra.length < n) return 0;
+  const data = scratchRgba(n);
+  paintRgba(bgra, data, n);
   return readRoundDigit({
     width: r.width,
     height: r.height,

@@ -1,6 +1,7 @@
 // Win32 window lookup for the Deadlock game window: rect tracking the browser sandbox can't do.
 // Uses koffi (prebuilt FFI, no node-gyp).
 import koffi from 'koffi';
+import { reusePool } from './reusePool';
 
 export interface Rect {
   x: number;
@@ -102,7 +103,7 @@ export function findGameWindow(title: string, exclude?: Set<bigint>, only?: bigi
   try {
     user32 ??= loadUser32(koffi);
     dwmapi ??= loadDwmapi(koffi);
-    const buf = Buffer.alloc(512);
+    const buf = windowTextBuf();
     // Enumerating every top-level window is the expensive part: once the game window is known, just re-check that
     // same handle (still a window, visible, same exact title) and only enumerate again when it is gone.
     let handle: unknown = null;
@@ -218,6 +219,114 @@ function loadGdi32() {
 }
 let gdi32: ReturnType<typeof loadGdi32> | null = null;
 
+// One title buffer for every poll. GetWindowTextW overwrites it; nothing keeps the previous title.
+let textBuf: Buffer | null = null;
+function windowTextBuf(): Buffer {
+  return (textBuf ??= Buffer.alloc(512));
+}
+
+/** A screen crop the probe reads again and again: one memory DC, one bitmap, one pixel buffer, reused for that size. */
+interface CaptureSlot {
+  width: number;
+  height: number;
+  memDc: unknown;
+  bmp: unknown;
+  /** Whatever was selected in the DC before the bitmap. Put it back before deleting the bitmap. */
+  old: unknown;
+  bmi: Buffer;
+  pixels: Buffer;
+}
+
+// The probe uses a handful of fixed rectangles (choice glyph, round digit, loading-screen name). Four slots cover a
+// resolution change without holding every size the window has ever had.
+const MAX_CAPTURE_SLOTS = 4;
+const captureSlots = reusePool<string, CaptureSlot>(MAX_CAPTURE_SLOTS);
+const slotKey = (width: number, height: number) => `${width}x${height}`;
+
+function destroySlot(slot: CaptureSlot) {
+  const g = gdi32;
+  try {
+    if (g && slot.memDc && slot.old) g.SelectObject(slot.memDc, slot.old);
+  } catch {
+    /* the DC is already dead */
+  }
+  try {
+    if (g && slot.bmp) g.DeleteObject(slot.bmp);
+  } catch {
+    /* already deleted */
+  }
+  try {
+    if (g && slot.memDc) g.DeleteDC(slot.memDc);
+  } catch {
+    /* already deleted */
+  }
+  slot.old = null;
+  slot.bmp = null;
+  slot.memDc = null;
+}
+
+function makeSlot(screenDc: unknown, width: number, height: number): CaptureSlot | null {
+  const g = gdi32;
+  if (!g) return null;
+  const memDc = g.CreateCompatibleDC(screenDc);
+  const bmp = memDc ? g.CreateCompatibleBitmap(screenDc, width, height) : null;
+  if (!memDc || !bmp) {
+    try {
+      if (bmp) g.DeleteObject(bmp);
+      if (memDc) g.DeleteDC(memDc);
+    } catch {
+      /* nothing usable was created */
+    }
+    return null;
+  }
+  const old = g.SelectObject(memDc, bmp);
+  try {
+    // BITMAPINFOHEADER: 40 bytes, 32 bpp, negative height = top-down rows. Written once per size.
+    const bmi = Buffer.alloc(40);
+    bmi.writeUInt32LE(40, 0);
+    bmi.writeInt32LE(width, 4);
+    bmi.writeInt32LE(-height, 8);
+    bmi.writeUInt16LE(1, 12);
+    bmi.writeUInt16LE(32, 14);
+    const pixels = Buffer.allocUnsafe(width * height * 4);
+    return { width, height, memDc, bmp, old, bmi, pixels };
+  } catch {
+    try {
+      if (old) g.SelectObject(memDc, old);
+      g.DeleteObject(bmp);
+      g.DeleteDC(memDc);
+    } catch {
+      /* best effort */
+    }
+    return null;
+  }
+}
+
+function holdSlot(screenDc: unknown, width: number, height: number): CaptureSlot | null {
+  const key = slotKey(width, height);
+  const hit = captureSlots.get(key);
+  if (hit) return hit;
+  const slot = makeSlot(screenDc, width, height);
+  if (!slot) return null;
+  for (const dropped of captureSlots.put(key, slot, width * height * 4)) destroySlot(dropped);
+  return slot;
+}
+
+function dropSlot(width: number, height: number) {
+  const slot = captureSlots.delete(slotKey(width, height));
+  if (slot) destroySlot(slot);
+}
+
+/** Frees every cached screen bitmap and its pixel buffer. Called when the game window goes away and on quit. */
+export function releaseCaptureResources(): void {
+  for (const slot of captureSlots.clear()) destroySlot(slot);
+}
+
+/** How many crop sizes are cached, and how many pixel bytes they hold. Flat across a long session. */
+export function captureCacheStats(): { slots: number; bytes: number } {
+  return captureSlots.stats();
+}
+
 /** True while the game window found by `findGameWindow` is the foreground window. The draft probe only reads the
  *  screen then, so it never samples pixels belonging to some other window that happens to cover the game. */
 export function isGameForeground(): boolean {
@@ -232,45 +341,41 @@ export function isGameForeground(): boolean {
 }
 
 /** Copies a small screen rectangle (physical px) as top-down BGRA bytes with one BitBlt from the screen DC: a few
- *  hundred pixels, no window capture. Null when the read fails or it is off-screen. */
+ *  hundred pixels, or the loading-screen name box, no window capture. Null when the read fails or it is off-screen.
+ *
+ *  The bitmap, the memory DC and the pixel buffer are reused per width and height. The returned array is that
+ *  buffer: it is valid until the next grab of the same size, or until `releaseCaptureResources`. Callers read it
+ *  before then (the probes copy into their own RGBA scratch, synchronously). */
 export function grabScreenRegion(x: number, y: number, width: number, height: number): Uint8Array | null {
   if (process.platform !== 'win32' || width <= 0 || height <= 0) return null;
-  let screenDc: unknown = null,
-    memDc: unknown = null,
-    bmp: unknown = null,
-    old: unknown = null;
   try {
-    user32 ??= loadUser32(koffi);
-    gdi32 ??= loadGdi32();
-    screenDc = user32.GetDC(null);
-    if (!screenDc) return null;
-    memDc = gdi32.CreateCompatibleDC(screenDc);
-    bmp = gdi32.CreateCompatibleBitmap(screenDc, width, height);
-    if (!memDc || !bmp) return null;
-    old = gdi32.SelectObject(memDc, bmp);
-    const SRCCOPY = 0x00cc0020;
-    if (!gdi32.BitBlt(memDc, 0, 0, width, height, screenDc, x, y, SRCCOPY)) return null;
-    // BITMAPINFOHEADER: 40 bytes, 32 bpp, negative height = top-down rows.
-    const bmi = Buffer.alloc(40);
-    bmi.writeUInt32LE(40, 0);
-    bmi.writeInt32LE(width, 4);
-    bmi.writeInt32LE(-height, 8);
-    bmi.writeUInt16LE(1, 12);
-    bmi.writeUInt16LE(32, 14);
-    const out = Buffer.alloc(width * height * 4);
-    const DIB_RGB_COLORS = 0;
-    const lines = gdi32.GetDIBits(memDc, bmp, 0, height, out, bmi, DIB_RGB_COLORS);
-    return lines === height ? out : null;
+    return readRegion(x, y, width, height, true);
   } catch {
     return null;
+  }
+}
+
+function readRegion(x: number, y: number, width: number, height: number, retry: boolean): Uint8Array | null {
+  const u32 = (user32 ??= loadUser32(koffi));
+  const g = (gdi32 ??= loadGdi32());
+  const screenDc = u32.GetDC(null);
+  if (!screenDc) return null;
+  try {
+    const slot = holdSlot(screenDc, width, height);
+    if (!slot) return null;
+    const SRCCOPY = 0x00cc0020;
+    const DIB_RGB_COLORS = 0;
+    if (!g.BitBlt(slot.memDc, 0, 0, width, height, screenDc, x, y, SRCCOPY)) return null;
+    const lines = g.GetDIBits(slot.memDc, slot.bmp, 0, height, slot.pixels, slot.bmi, DIB_RGB_COLORS);
+    if (lines === height) return slot.pixels;
+    // A display-mode change leaves the cached bitmap in the old format. Drop it and try once with a new one.
+    dropSlot(width, height);
+    return retry ? readRegion(x, y, width, height, false) : null;
   } finally {
     try {
-      if (old && memDc) gdi32?.SelectObject(memDc, old);
-      if (bmp) gdi32?.DeleteObject(bmp);
-      if (memDc) gdi32?.DeleteDC(memDc);
-      if (screenDc) user32?.ReleaseDC(null, screenDc);
+      u32.ReleaseDC(null, screenDc);
     } catch {
-      /* nothing left to free */
+      /* the DC is already gone */
     }
   }
 }

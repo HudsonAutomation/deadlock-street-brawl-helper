@@ -1,6 +1,14 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { probeShopScreen, type GrabRegion } from '../shopProbe';
+import {
+  probeBufferStats,
+  probeIsBlack,
+  probeLoadingName,
+  probeRound,
+  probeShopScreen,
+  releaseProbeBuffers,
+  type GrabRegion,
+} from '../shopProbe';
 
 /** A fake screen: `file` scaled to 1920x1080 and placed at (100, 50), served as BGRA the way GDI returns it. */
 async function screenWith(file: string) {
@@ -45,5 +53,27 @@ describe('probeShopScreen', () => {
     expect(px).toBeGreaterThan(0);
     expect(px / (game.width * game.height)).toBeLessThan(0.01);
     expect(probeShopScreen(game, () => null)).toBe(false);
+  });
+
+  it('reuses the RGBA scratch, so repeated probes do not grow the buffer cache', async () => {
+    releaseProbeBuffers();
+    const { game, grab } = await screenWith('public/demo/choice1.png');
+    for (let i = 0; i < 30; i++) {
+      probeShopScreen(game, grab);
+      probeRound(game, grab);
+      probeIsBlack(game, grab);
+      probeLoadingName(game, grab);
+    }
+    const first = probeBufferStats();
+    expect(first.slots).toBeGreaterThan(0);
+    expect(first.slots).toBeLessThanOrEqual(3);
+    for (let i = 0; i < 30; i++) {
+      probeShopScreen(game, grab);
+      probeRound(game, grab);
+      probeLoadingName(game, grab);
+    }
+    expect(probeBufferStats()).toEqual(first);
+    releaseProbeBuffers();
+    expect(probeBufferStats()).toEqual({ slots: 0, bytes: 0 });
   });
 });
