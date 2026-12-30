@@ -4,7 +4,7 @@ import { captureCacheStats, grabScreenRegion, isGameWindowTitle, releaseCaptureR
 describe('isGameWindowTitle', () => {
   it('matches the game window exactly, not the app control window', () => {
     expect(isGameWindowTitle('Deadlock', 'Deadlock')).toBe(true);
-    expect(isGameWindowTitle('Deadlock Item Assist', 'Deadlock')).toBe(false);
+    expect(isGameWindowTitle('Deadlock Assistant', 'Deadlock')).toBe(false);
     expect(isGameWindowTitle(' deadlock ', 'Deadlock')).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
-# Install Deadlock Item Assist
+# Install Deadlock Assistant
 
-The window title is Deadlock Item Assist. The short name is DIA.
+The window title is Deadlock Assistant.
 
 ## Download
 
@@ -10,7 +10,7 @@ The file is not code-signed. Windows SmartScreen shows a warning. Choose More in
 
 ## Install
 
-Run the installer. It can install for you or let you pick a folder. When it finishes, open Deadlock Item Assist from the Start menu.
+Run the installer. It can install for you or let you pick a folder. When it finishes, open Deadlock Assistant from the Start menu.
 
 ## Deadlock
 
@@ -50,6 +50,6 @@ The tray menu also has Toggle overlay, Detect now (F8), First-run check, Toggle 
 
 ## Uninstall
 
-Open Windows Settings, Apps, Deadlock Item Assist, and choose Uninstall. You can also run the uninstaller from the install folder.
+Open Windows Settings, Apps, Deadlock Assistant, and choose Uninstall. You can also run the uninstaller from the install folder.
 
 Uninstall removes the program. It leaves the settings folder `%APPDATA%\deadlock-street-brawl-helper` in place.

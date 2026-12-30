@@ -97,6 +97,19 @@ export default function OverlayApp() {
     // The `Reading` sign stands in until the plates come, and is never drawn with them.
     const reading = state.draft && !!state.reading && !drawn.length;
     if (reading) drawReading(ctx, cardSquares(state.frameW, state.frameH)[1]!, sx, sy);
+    if (state.memoryToast) {
+      ctx.save();
+      ctx.font = `${Math.max(14, Math.round(c.height * 0.018))}px sans-serif`;
+      ctx.fillStyle = 'rgba(16, 19, 20, 0.88)';
+      const text = state.memoryToast;
+      const width = Math.min(c.width - 24, ctx.measureText(text).width + 20);
+      const x = c.width - width - 12;
+      const y = c.height - 42;
+      ctx.fillRect(x, y, width, 30);
+      ctx.fillStyle = '#ece6da';
+      ctx.fillText(text, x + 10, y + 20, width - 16);
+      ctx.restore();
+    }
     // e2e-only: expose exactly what was stroked (frame px) so the harness can verify boxes without
     // re-deriving them from reads (PLAN.md item 3's boxes-<frame> check).
     drawnRef.current = drawn;
