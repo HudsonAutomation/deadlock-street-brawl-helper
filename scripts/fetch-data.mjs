@@ -130,7 +130,14 @@ const save = async (rel, data) => {
 function slimItem(it) {
   const props = {};
   for (const [k, v] of Object.entries(it.properties || {})) {
-    props[k] = { value: v.value, label: v.label, postfix: v.postfix, prefix: v.prefix, css_class: v.css_class };
+    // Street Brawl keeps its own number on some properties. The advisor is for that mode, so the snapshot stores it.
+    props[k] = {
+      value: v.street_brawl_value ?? v.value,
+      label: v.label,
+      postfix: v.postfix,
+      prefix: v.prefix,
+      css_class: v.css_class,
+    };
   }
   return {
     id: it.id,
@@ -186,7 +193,7 @@ function slimAbility(a) {
         .map(([k, v]) => [
           k,
           {
-            value: v.value,
+            value: v.street_brawl_value ?? v.value,
             scale: v.scale_function?.specific_stat_scale_type || v.scale_function?.scaling_stats || null,
           },
         ]),

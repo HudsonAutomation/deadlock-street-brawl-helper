@@ -57,6 +57,10 @@ export const CHANNELS = {
   // Custom title strip buttons: renderer -> main.
   windowMinimize: 'window-minimize',
   windowClose: 'window-close',
+  // Memory tab: the page sends the thresholds, main answers with the latest read-only totals.
+  memoryConfig: 'memory-config',
+  memoryGet: 'memory-get',
+  memoryState: 'memory-state',
 } as const;
 
 // Dev tooling only (debug panel, session recorder, test-mode video, the F8 frame dump, the overlay draw ack). A production

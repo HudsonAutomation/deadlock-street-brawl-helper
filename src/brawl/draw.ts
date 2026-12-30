@@ -58,6 +58,8 @@ export interface OverlayState {
   msText?: string | null;
   /** Item id to My Picks tier for the cards on this draft. Empty when the feature is off. Scores ignore it. */
   picks?: Record<number, 'main' | 'secondary'>;
+  /** Memory warning. Drawn at the bottom edge so it does not cover the cards, the re-roll, or the plates. */
+  memoryToast?: string | null;
 }
 
 /** The blank state: nothing to draw. */
@@ -653,7 +655,7 @@ export function dotBadgeRect(canvasH: number) {
 }
 
 /** Draws the lobby badge: status dot (teal watching / amber reading / grey failed), the app logo, the
- *  "DIA" title and a status line; returns what it drew (the dot, as before). */
+ *  "Assistant" title and a status line; returns what it drew (the dot, as before). */
 export function drawDot(
   ctx: CanvasRenderingContext2D,
   state: DotState,
@@ -697,7 +699,7 @@ export function drawDot(
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = theme.text;
   ctx.font = `bold ${13 * k}px sans-serif`;
-  ctx.fillText('DIA', 54 * k, 15 * k);
+  ctx.fillText('Assistant', 54 * k, 15 * k);
   ctx.fillStyle = theme.muted;
   ctx.font = `${10.5 * k}px sans-serif`;
   ctx.fillText(`${DOT_WORD[state]}, F8`, 54 * k, 27.5 * k);

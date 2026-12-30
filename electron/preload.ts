@@ -162,6 +162,15 @@ const api = {
   captureIdle: () => ipcRenderer.send(CHANNELS.captureIdle),
   minimizeWindow: () => ipcRenderer.send(CHANNELS.windowMinimize),
   closeWindow: () => ipcRenderer.send(CHANNELS.windowClose),
+  setMemoryConfig: (config: unknown) => ipcRenderer.send(CHANNELS.memoryConfig, config),
+  getMemory: () => ipcRenderer.invoke(CHANNELS.memoryGet),
+  onMemory: (cb: (state: unknown) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: unknown) => cb(state);
+    ipcRenderer.on(CHANNELS.memoryState, listener);
+    return () => {
+      ipcRenderer.removeListener(CHANNELS.memoryState, listener);
+    };
+  },
   getPlatformWarning: (): Promise<string | null> => ipcRenderer.invoke(CHANNELS.platformWarning),
   getTestMode: (): Promise<TestModeState> => ipcRenderer.invoke(CHANNELS.testModeGet),
   setTestMode: (on: boolean): Promise<TestModeState> => ipcRenderer.invoke(CHANNELS.testModeSet, on),

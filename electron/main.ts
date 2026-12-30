@@ -16,17 +16,34 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { memoryOfProcess, memoryOfTree } from './processMemory';
+import {
+  DEFAULT_MEMORY_WATCH,
+  gbOf,
+  isMemoryWatchConfig,
+  shouldWarn,
+  type MemoryMark,
+  type MemoryWatchConfig,
+} from '../src/brawl/memoryWatch';
 import {
   findGameWindow,
   gameWindowIsBorderless,
   grabScreenRegion,
   isGameForeground,
   isGameWindowTitle,
+  releaseCaptureResources,
   resizeWindowPhysical,
   sendWindowToBottom,
   type Rect,
 } from './gameWindow';
-import { probeIsBlack, probeLoadingName, probeRound, probeShopScreen, type GrabRegion } from './shopProbe';
+import {
+  probeIsBlack,
+  probeLoadingName,
+  probeRound,
+  probeShopScreen,
+  releaseProbeBuffers,
+  type GrabRegion,
+} from './shopProbe';
 import { initialBlack, stepBlack, BLACK_MS } from '../src/brawl/blackProbe';
 import { PROBLEM_TEXT, problemFor, type Env, type Problem } from '../src/brawl/problems';
 import { CHANNELS, DEV_CHANNELS } from './channels';
@@ -63,8 +80,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 const GAME_WINDOW_TITLE = 'Deadlock'; // exact match only (electron/gameWindow.ts#isGameWindowTitle):
-// the app's own control window is titled "Deadlock Item Assist" and must never match.
-const APP_TITLE = 'Deadlock Item Assist';
+// the app's own control window is titled "Deadlock Assistant" and must never match.
+const APP_TITLE = 'Deadlock Assistant';
 // Settings stay in the folder this app already uses. A new product name must not move userData,
 // and this never deletes or copies that folder.
 const USER_DATA_DIR = 'deadlock-street-brawl-helper';
@@ -187,6 +204,69 @@ let overlayEnabled = true;
 // PLAN.md's item 3 forced reroll-box pass (both tracked frames' actual engine verdict is TAKE, so a natural
 // RE-ROLL never occurs in the frames harness case). Unused outside BRAWL_E2E.
 let lastOverlayState: import('../src/brawl/draw').OverlayState | null = null;
+let memoryConfig: MemoryWatchConfig = { ...DEFAULT_MEMORY_WATCH };
+let memoryToast: string | null = null;
+let memoryTimer: ReturnType<typeof setInterval> | null = null;
+let gameMark: MemoryMark | null = null;
+let appMark: MemoryMark | null = null;
+let memoryWarning: string | null = null;
+
+function readMemory() {
+  const game = memoryOfProcess(['project8.exe', 'deadlock.exe']);
+  const self = memoryOfTree(process.pid, APP_TITLE);
+  const now = Date.now();
+  let warning: string | null = null;
+  if (memoryConfig.enabled && game) {
+    const gb = gbOf(game.privateBytes);
+    if (shouldWarn(gameMark, gb, memoryConfig.gameGb, memoryConfig.stepGb, memoryConfig.cooldownMs, now)) {
+      warning = `Deadlock is using ${gb.toFixed(1)} GB, restart after this match`;
+      gameMark = { at: now, gb };
+    }
+  }
+  if (memoryConfig.enabled) {
+    const gb = gbOf(self.privateBytes);
+    if (shouldWarn(appMark, gb, memoryConfig.appGb, memoryConfig.stepGb, memoryConfig.cooldownMs, now)) {
+      const text = `Deadlock Assistant is using ${gb.toFixed(1)} GB, restart the app after this match`;
+      warning = warning ? `${warning}. ${text}` : text;
+      appMark = { at: now, gb };
+    }
+  }
+  if (warning) {
+    memoryWarning = warning;
+    memoryToast = warning;
+    setTimeout(() => {
+      if (memoryToast === warning) {
+        memoryToast = null;
+        relayOverlay();
+      }
+    }, 8000).unref();
+    relayOverlay();
+  }
+  const reading = {
+    at: now,
+    game: game ? { name: game.name, workingSet: game.workingSet, privateBytes: game.privateBytes } : null,
+    app: { workingSet: self.workingSet, privateBytes: self.privateBytes },
+    warning: memoryWarning,
+  };
+  if (alive(control) && !control.webContents.isDestroyed()) control.webContents.send(CHANNELS.memoryState, reading);
+  return reading;
+}
+
+function startMemoryWatch() {
+  ipcMain.handle(CHANNELS.memoryGet, () => readMemory());
+  ipcMain.on(CHANNELS.memoryConfig, (_event, next: unknown) => {
+    if (!isMemoryWatchConfig(next)) return;
+    memoryConfig = next;
+    if (!next.enabled) {
+      memoryToast = null;
+      memoryWarning = null;
+      relayOverlay();
+    }
+  });
+  readMemory();
+  memoryTimer = setInterval(() => readMemory(), 45_000);
+  memoryTimer.unref();
+}
 // Test mode: an app-owned dummy game window, titled exactly "Deadlock" so the normal find/capture/recognise/
 // advise/overlay path treats it as the game, showing one of the shipped draft screenshots. A real "Deadlock" window
 // may be open too: while test mode is on the game is found by the dummy's own handle (findTarget), and the
@@ -542,7 +622,7 @@ function currentDot(): DotState | null {
 }
 /** Sends the overlay the control window's last state plus the dot (which only the main process knows). */
 function relayOverlay() {
-  const state = { ...(lastOverlayState ?? BLANK_OVERLAY), dot: lastDot, notice: noticeText };
+  const state = { ...(lastOverlayState ?? BLANK_OVERLAY), dot: lastDot, notice: noticeText, memoryToast };
   overlayWanted = overlayHasContent(state);
   syncOverlay();
   if (alive(overlay) && !overlay.webContents.isDestroyed()) overlay.webContents.send(CHANNELS.overlayState, state);
@@ -714,6 +794,9 @@ function startRectPolling() {
       captureWanted = false;
       captureHeld = false;
       probedRound = 0;
+      // The cached screen bitmaps are only useful while a game window is up. Drop them with the window.
+      releaseCaptureResources();
+      releaseProbeBuffers();
     } else if (!probeMode()) captureWanted = !captureHeld;
     else if (!captureWanted && isGameForeground()) {
       const hit = perf.time('probe', () => probeShopScreen(found, grabScreenRegion));
@@ -1476,6 +1559,7 @@ app.whenReady().then(() => {
   startReader();
   createControlWindow();
   createOverlayWindow();
+  startMemoryWatch();
   setupTray();
   startRectPolling();
   if (__DEV_TOOLS__) startProcessMetrics();
@@ -1548,4 +1632,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   nameReader?.stop();
   if (pollTimer) clearTimeout(pollTimer);
+  if (memoryTimer) clearInterval(memoryTimer);
+  releaseCaptureResources();
+  releaseProbeBuffers();
 });

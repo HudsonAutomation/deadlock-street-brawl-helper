@@ -1,10 +1,10 @@
-# Deadlock Item Assist (DIA) 🃏
+# Deadlock Assistant
 
 <p align="center">
   <img alt="One real Street Brawl draft at normal speed: it shows the Reading sign, then score plates on the cards with the advised one marked in teal" src="docs/brawl-overlay.gif">
 </p>
 
-Deadlock Item Assist (DIA) is a draft advisor for [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/)'s Street Brawl mode. It reads the draft screen while you play, ranks the three cards you're offered, and says whether the set is worth a re-roll. The advice is drawn over the draft screen. Scores are built from Street Brawl matches since the 2026-11-26 patch from [deadlock-api.com](https://deadlock-api.com), for all 44 heroes.
+Deadlock Assistant is a draft advisor for [Deadlock](https://store.steampowered.com/app/1422450/Deadlock/)'s Street Brawl mode. It reads the draft screen while you play, ranks the three cards you're offered, and says whether the set is worth a re-roll. The advice is drawn over the draft screen. Scores are built from Street Brawl matches since the 2026-12-19 hotfix from [deadlock-api.com](https://deadlock-api.com), for all 44 heroes.
 
 ## Quickstart 🚀
 
@@ -68,7 +68,7 @@ More details in the
 
 ## Credits
 
-Deadlock Item Assist (DIA) is a fork of [Gidntsquia/deadlock-street-brawl-helper](https://github.com/Gidntsquia/deadlock-street-brawl-helper). That project was originally split out of [deadlock-optimal-build-finder](https://github.com/Gidntsquia/deadlock-optimal-build-finder).
+Deadlock Assistant is a fork of [Gidntsquia/deadlock-street-brawl-helper](https://github.com/Gidntsquia/deadlock-street-brawl-helper). That project was originally split out of [deadlock-optimal-build-finder](https://github.com/Gidntsquia/deadlock-optimal-build-finder).
 
 ## License 📄
 

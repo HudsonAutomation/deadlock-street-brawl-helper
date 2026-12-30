@@ -7,6 +7,8 @@ import { TierList } from './components/TierList';
 import { debugDefault } from './brawl/debugMode';
 import { DEFAULT_MY_PICKS, isMyPicksStore } from './brawl/myPicks';
 import { TitleBar } from './components/TitleBar';
+import { MemoryPanel, type MemoryReading } from './components/MemoryPanel';
+import { DEFAULT_MEMORY_WATCH, isMemoryWatchConfig, type MemoryWatchConfig } from './brawl/memoryWatch';
 import { usePersisted, isNumber, isString } from './hooks/usePersisted';
 
 const INFERNUS = 1;
@@ -15,6 +17,7 @@ const TABS = [
   { key: 'advisor', label: 'Draft advisor' },
   { key: 'picks', label: 'My Picks' },
   { key: 'tiers', label: 'Street Brawl Tier List' },
+  { key: 'memory', label: 'Memory' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 const isTab = (v: unknown): v is Tab => isString(v) && TABS.some((t) => t.key === v);
@@ -26,6 +29,12 @@ export default function App() {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [heroId, setHeroId] = usePersisted('heroId', isNumber, INFERNUS);
   const [tab, setTab] = usePersisted<Tab>('tab', isTab, 'advisor');
+  const [memoryConfig, setMemoryConfig] = usePersisted<MemoryWatchConfig>(
+    'memoryWatch',
+    isMemoryWatchConfig,
+    DEFAULT_MEMORY_WATCH,
+  );
+  const [memoryReading, setMemoryReading] = useState<MemoryReading | null>(null);
   const [myPicks, setMyPicks] = usePersisted('myPicks', isMyPicksStore, DEFAULT_MY_PICKS);
   const [heroNotRead, setHeroNotRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +58,17 @@ export default function App() {
         setManifest(m);
       })
       .catch((e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => {
+    window.brawlAPI?.setMemoryConfig(memoryConfig);
+  }, [memoryConfig]);
+
+  useEffect(() => {
+    const api = window.brawlAPI;
+    if (!api?.getMemory) return;
+    void api.getMemory().then((row) => setMemoryReading(row as MemoryReading));
+    return api.onMemory?.((row) => setMemoryReading(row as MemoryReading));
   }, []);
 
   // Ctrl+Shift+D (and the tray's "Debug panel" entry) toggles the Debug panel.
@@ -99,7 +119,13 @@ export default function App() {
         {tab === 'advisor' && <img className="hero-portrait" src={img(hero.images.small)} alt="" />}
         <div>
           <h1>
-            {tab === 'advisor' ? hero.name : tab === 'picks' ? 'My Picks' : 'Street Brawl Tier List'}
+            {tab === 'advisor'
+              ? hero.name
+              : tab === 'picks'
+                ? 'My Picks'
+                : tab === 'memory'
+                  ? 'Memory'
+                  : 'Street Brawl Tier List'}
             {tab === 'advisor' && heroGuessed && !heroPinned ? (
               <span className="hero-auto-badge hero-guessed-badge" title="Guessed from the scoreboard portraits">
                 guessed
@@ -204,6 +230,10 @@ export default function App() {
       <div hidden={tab !== 'tiers'}>
         <TierList heroes={heroes} items={items} />
       </div>
+      <div hidden={tab !== 'memory'}>
+        <MemoryPanel config={memoryConfig} reading={memoryReading} onChange={setMemoryConfig} />
+      </div>
+      {memoryReading?.warning && tab !== 'memory' && <p className="problem">{memoryReading.warning}</p>}
       <footer>
         Data: deadlock-api.com (aggregate analytics, assets). See the{' '}
         <a href="https://github.com/Gidntsquia/deadlock-street-brawl-helper/wiki/Street-Brawl-Advisor">

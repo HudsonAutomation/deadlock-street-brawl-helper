@@ -1,7 +1,7 @@
 {
   "name": "deadlock-item-assist",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "main": "electron-dist/main.js",
   "scripts": {
@@ -61,7 +61,7 @@
   },
   "build": {
     "appId": "com.deadlockitemassist.dia",
-    "productName": "Deadlock Item Assist",
+    "productName": "Deadlock Assistant",
     "directories": {
       "output": "release"
     },
@@ -91,7 +91,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Deadlock-Item-Assist-Setup-${version}.${ext}"
+      "artifactName": "Deadlock-Assistant-Setup-${version}.${ext}"
     }
   }
 }
